@@ -1,28 +1,15 @@
-"""Tests for health and authentication endpoints."""
+"""Tests for health and database-backed authentication endpoints."""
 
 from fastapi.testclient import TestClient
-import pytest
-
-from app.api.auth import reset_user_store
-from app.main import app
 
 
-@pytest.fixture(autouse=True)
-def _clean_users() -> None:
-    """Reset the in-memory user store before each test."""
-    reset_user_store()
-
-
-client = TestClient(app)
-
-
-def test_health() -> None:
+def test_health(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
 
 
-def test_signup_success() -> None:
+def test_signup_success(client: TestClient) -> None:
     response = client.post(
         "/auth/signup",
         json={"email": "Alice@Example.com", "password": "strongpassword123"},
@@ -35,7 +22,7 @@ def test_signup_success() -> None:
     assert data["access_token"]
 
 
-def test_signup_duplicate_email_returns_409() -> None:
+def test_signup_duplicate_email_returns_409(client: TestClient) -> None:
     payload = {"email": "dup@example.com", "password": "strongpassword123"}
     first = client.post("/auth/signup", json=payload)
     assert first.status_code == 201
@@ -44,7 +31,7 @@ def test_signup_duplicate_email_returns_409() -> None:
     assert second.status_code == 409
 
 
-def test_signup_short_password_returns_422() -> None:
+def test_signup_short_password_returns_422(client: TestClient) -> None:
     response = client.post(
         "/auth/signup",
         json={"email": "short@example.com", "password": "123"},
@@ -52,7 +39,7 @@ def test_signup_short_password_returns_422() -> None:
     assert response.status_code == 422
 
 
-def test_signin_and_login_success() -> None:
+def test_signin_and_login_success(client: TestClient) -> None:
     client.post(
         "/auth/signup",
         json={
@@ -78,7 +65,7 @@ def test_signin_and_login_success() -> None:
     assert login_resp.json()["access_token"]
 
 
-def test_signin_invalid_credentials_returns_401() -> None:
+def test_signin_invalid_credentials_returns_401(client: TestClient) -> None:
     client.post(
         "/auth/signup",
         json={"email": "bob@example.com", "password": "strongpassword123"},
@@ -96,7 +83,7 @@ def test_signin_invalid_credentials_returns_401() -> None:
     assert unknown_user.status_code == 401
 
 
-def test_me_requires_valid_jwt() -> None:
+def test_me_requires_valid_jwt(client: TestClient) -> None:
     missing = client.get("/auth/me")
     assert missing.status_code == 401
 

@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
 
+    database_url: str = "postgresql+psycopg://oncall:oncall_pass@localhost:5432/oncall_db"
+    redis_url: str = "redis://localhost:6379/0"
+    alert_webhook_secret: str = "dev-alert-secret"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
