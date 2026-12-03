@@ -1,10 +1,11 @@
 """Authentication routes: signup, signin/login, and current user."""
 
 from enum import Enum
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.auth import (
     create_access_token,
@@ -13,6 +14,8 @@ from app.core.auth import (
     verify_password,
 )
 from app.core.logging import get_logger
+from app.db.models import User
+from app.db.session import get_db
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -57,36 +60,27 @@ class AuthResponse(BaseModel):
     token_type: str = "bearer"
 
 
-# Day 1 in-memory user store (replaced by PostgreSQL in Day 2).
-_users_by_email: dict[str, dict[str, str]] = {}
-
-
-def reset_user_store() -> None:
-    """Clear the in-memory user store (used by tests)."""
-    _users_by_email.clear()
-
-
-def _authenticate_user(email: str, password: str) -> AuthResponse:
-    """Validate credentials and issue a JWT."""
+def _authenticate_user(db: Session, email: str, password: str) -> AuthResponse:
+    """Validate credentials against the database and issue a JWT."""
     normalized_email = email.lower()
-    user = _users_by_email.get(normalized_email)
-    if not user or not verify_password(password, user["password_hash"]):
+    user = db.scalar(select(User).where(User.email == normalized_email))
+    if not user or not verify_password(password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
     token = create_access_token(
-        user_id=user["id"],
-        email=user["email"],
-        role=user["role"],
+        user_id=user.id,
+        email=user.email,
+        role=user.role,
     )
     logger.info("User signed in: %s", normalized_email)
     return AuthResponse(
         user=UserPublic(
-            id=user["id"],
-            email=user["email"],
-            role=UserRole(user["role"]),
+            id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
         ),
         access_token=token,
     )
@@ -97,48 +91,51 @@ def _authenticate_user(email: str, password: str) -> AuthResponse:
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def signup(payload: SignupRequest) -> AuthResponse:
-    """Register a new user and return an access token."""
+def signup(payload: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    """Register a new user in PostgreSQL and return an access token."""
     normalized_email = payload.email.lower()
-    if normalized_email in _users_by_email:
+    existing = db.scalar(select(User).where(User.email == normalized_email))
+    if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email is already registered",
         )
 
-    user_id = str(uuid.uuid4())
-    _users_by_email[normalized_email] = {
-        "id": user_id,
-        "email": normalized_email,
-        "password_hash": hash_password(payload.password),
-        "role": payload.role.value,
-    }
-    token = create_access_token(
-        user_id=user_id,
+    user = User(
         email=normalized_email,
+        password_hash=hash_password(payload.password),
         role=payload.role.value,
     )
-    logger.info("New user signed up: %s (%s)", normalized_email, payload.role.value)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        role=user.role,
+    )
+    logger.info("New user signed up: %s (%s)", normalized_email, user.role)
     return AuthResponse(
         user=UserPublic(
-            id=user_id,
-            email=normalized_email,
-            role=payload.role,
+            id=user.id,
+            email=user.email,
+            role=UserRole(user.role),
         ),
         access_token=token,
     )
 
 
 @router.post("/signin", response_model=AuthResponse)
-def signin(payload: SigninRequest) -> AuthResponse:
+def signin(payload: SigninRequest, db: Session = Depends(get_db)) -> AuthResponse:
     """Authenticate an existing user and return a JWT."""
-    return _authenticate_user(payload.email, payload.password)
+    return _authenticate_user(db, payload.email, payload.password)
 
 
 @router.post("/login", response_model=AuthResponse)
-def login(payload: SigninRequest) -> AuthResponse:
+def login(payload: SigninRequest, db: Session = Depends(get_db)) -> AuthResponse:
     """Alias for /auth/signin matching the project guide endpoint."""
-    return _authenticate_user(payload.email, payload.password)
+    return _authenticate_user(db, payload.email, payload.password)
 
 
 @router.get("/me", response_model=UserPublic)
