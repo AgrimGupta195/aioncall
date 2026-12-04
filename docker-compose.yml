@@ -27,6 +27,37 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    build: .
+    container_name: oncall-api
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-oncall}:${POSTGRES_PASSWORD:-oncall_pass}@postgres:5432/${POSTGRES_DB:-oncall_db}
+      REDIS_URL: redis://redis:6379/0
+      LOKI_URL: http://loki:3100
+      PROMETHEUS_URL: http://prometheus:9090
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_worker:
+    build: .
+    container_name: oncall-worker
+    command: celery -A app.workers.celery_app:celery_app worker --loglevel=info
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-oncall}:${POSTGRES_PASSWORD:-oncall_pass}@postgres:5432/${POSTGRES_DB:-oncall_db}
+      REDIS_URL: redis://redis:6379/0
+      LOKI_URL: http://loki:3100
+      PROMETHEUS_URL: http://prometheus:9090
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   orders-api:
     build:
       context: ./demo_services/orders_api

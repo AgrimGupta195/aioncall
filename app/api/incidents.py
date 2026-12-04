@@ -1,9 +1,13 @@
-"""Alert ingestion and incident query endpoints."""
+"""Alert ingestion, incident query, and live SSE streaming endpoints."""
 
+import asyncio
+from collections.abc import AsyncGenerator
 from datetime import datetime
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session, selectinload
@@ -11,11 +15,20 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.auth import get_current_user
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.db.models import Incident, Service
+from app.db.models import AgentStep, Incident, Service
 from app.db.session import get_db
+from app.workers.tasks import investigate_incident_task
 
 logger = get_logger(__name__)
 router = APIRouter(tags=["incidents"])
+
+TERMINAL_INCIDENT_STATUSES = {
+    "awaiting_approval",
+    "completed",
+    "approved",
+    "rejected",
+    "failed",
+}
 
 
 class AlertPayload(BaseModel):
@@ -72,6 +85,14 @@ class IncidentDetail(IncidentSummary):
     total_cost: float = 0.0
 
 
+def enqueue_investigation(incident_id: str) -> None:
+    """Enqueue the incident investigation on Celery/Redis."""
+    try:
+        investigate_incident_task.delay(incident_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not enqueue Celery task for incident=%s: %s", incident_id, exc)
+
+
 @router.post(
     "/alerts",
     response_model=AlertAcceptedResponse,
@@ -108,6 +129,8 @@ def receive_alert(
     db.add(incident)
     db.commit()
     db.refresh(incident)
+
+    enqueue_investigation(incident.id)
 
     logger.info("Alert accepted for service=%s incident=%s", service.name, incident.id)
     return AlertAcceptedResponse(
@@ -192,3 +215,66 @@ def get_incident(
         total_tokens=total_tokens,
         total_cost=total_cost,
     )
+
+
+def _format_sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@router.get("/incidents/{incident_id}/stream")
+async def stream_incident_steps(
+    incident_id: str,
+    db: Session = Depends(get_db),
+    _: dict = Depends(get_current_user),
+) -> StreamingResponse:
+    """Stream live agent steps for an incident over Server-Sent Events (SSE)."""
+    incident = db.get(Incident, incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found",
+        )
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        last_step_num = 0
+        max_polls = 120  # 30s at 0.25s intervals
+
+        for _ in range(max_polls):
+            db.expire_all()
+            steps = db.scalars(
+                select(AgentStep)
+                .where(
+                    AgentStep.incident_id == incident_id,
+                    AgentStep.step_number > last_step_num,
+                )
+                .order_by(AgentStep.step_number)
+            ).all()
+
+            for step in steps:
+                last_step_num = step.step_number
+                yield _format_sse(
+                    "step",
+                    {
+                        "step_number": step.step_number,
+                        "tool": step.tool,
+                        "tokens": step.tokens,
+                        "cost": step.cost,
+                    },
+                )
+
+            current = db.get(Incident, incident_id)
+            if current and current.status in TERMINAL_INCIDENT_STATUSES:
+                yield _format_sse(
+                    "complete",
+                    {
+                        "incident_id": current.id,
+                        "status": current.status,
+                        "root_cause": current.root_cause,
+                        "confidence": current.confidence,
+                    },
+                )
+                return
+
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
