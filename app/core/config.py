@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     alert_webhook_secret: str = "dev-alert-secret"
 
+    loki_url: str = "http://localhost:3100"
+    prometheus_url: str = "http://localhost:9090"
+    github_token: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

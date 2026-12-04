@@ -27,5 +27,44 @@ services:
       timeout: 5s
       retries: 5
 
+  orders-api:
+    build:
+      context: ./demo_services/orders_api
+    container_name: oncall-orders-api
+    ports:
+      - "8001:8001"
+    environment:
+      SLOW_QUERY_DELAY_SEC: "1.5"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: oncall-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - orders-api
+
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: oncall-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./observability/loki-config.yml:/etc/loki/local-config.yaml:ro
+
+  alloy:
+    image: grafana/alloy:v1.5.1
+    container_name: oncall-alloy
+    volumes:
+      - ./observability/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: run /etc/alloy/config.alloy
+    depends_on:
+      - loki
+      - orders-api
+
 volumes:
   postgres_data:
